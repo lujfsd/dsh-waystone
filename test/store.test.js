@@ -142,11 +142,26 @@ test('交接段：空库整段不注入，有死路才出现', () => {
   assert.ok(!dead.includes('无进行中的线'), '没有线就不补占位行：' + dead)
 })
 
-test('指南命中去噪：只认 body、且至少两个词命中', () => {
-  const g = { id: 'g1', body: '合并重复的 topic 线', criteria: '同一条线不能并列显示' }
-  assert.equal(hitGuides([g], '合并').length, 0, '单个二字词撞上正文只是巧合，不算命中')
-  assert.equal(hitGuides([g], '合并重复').length, 1, '两个词命中才算')
-  assert.equal(hitGuides([g], '并列显示').length, 0, 'criteria 不参与匹配')
+test('指南命中：只认 name/description，跨字段去重后至少两个 token', () => {
+  const g = {
+    id: 'g1',
+    kind: 'guide',
+    name: 'merge-topic-lines',
+    description: '合并重复的 topic 线时用',
+    body: '很长很长的正文',
+    criteria: '同一条线不能并列显示',
+  }
+  assert.equal(hitGuides([g], '合并').length, 0, '单个二字词撞上描述只是巧合，不算命中')
+  assert.equal(hitGuides([g], '合并重复').length, 1, '两个不同 token 才算')
+  assert.equal(hitGuides([g], '并列显示').length, 0, 'body/criteria 不参与匹配（正文变长后会几乎全命中）')
+  // 跨字段去重：同一个 token 同时出现在 name 与 description 只能算 1 个，否则闸门被绕过
+  const same = { id: 'g2', kind: 'guide', name: 'merge-topic', description: 'merge 时用' }
+  assert.equal(hitGuides([same], 'merge').length, 0, '同一 token 跨字段只算 1 个（name 不是整词时）')
+  // 但用户直接打出完整 name = 精确点名，应当直接召出（否则描述相似的条会排在它前面）
+  assert.equal(hitGuides([same], 'merge-topic').length, 1, 'name 整词精确命中直接召出')
+  // 存量无 name 条：回退 criteria 前 60 字，不至于不可见
+  const legacy = { id: 'g3', kind: 'guide', body: 'x', criteria: '发布前跑回归' }
+  assert.equal(hitGuides([legacy], '发布前跑回归').length, 1, '无 name 旧条用 criteria 兜底')
 })
 
 test('规约段：global 在前、字节稳定、排序固定、带 [未复核]', () => {
@@ -303,16 +318,23 @@ test('loadScope：目录还没记录 = error 空（正常），真读不出来 =
   assert.ok(got.error.length > 0, JSON.stringify(got))
 })
 
-test('指南索引：命中才出现', () => {
-  const guides = [{ id: 'as_g1', kind: 'guide', ts: '2026-11-04T10:00:00Z', body: '发布前跑回归', criteria: 'pytest 全绿' }]
-  const hit = renderTail({ activeGuides: guides, recentUserText: '发布前到底跑不跑回归？' })
-  assert.ok(hit.includes('[指南索引] 1 条命中'))
-  // 带 id：模型不必再猜关键词，直接把 as_xxx 传给 waystone_recall
-  assert.ok(hit.includes('as_g1 发布前跑回归'), hit)
-  assert.ok(hit.includes('把 id 传给 waystone_recall'), hit)
-  assert.ok(!hit.includes('无进行中的线'), '指南命中但无线时也不补占位行：' + hit)
+test('[技能] 目录：有指南就常驻，命中标 ★ 且带 description', () => {
+  const guides = [
+    { id: 'as_g1', kind: 'guide', ts: '2026-11-04T10:00:00Z', name: 'run-tests-first', description: '发版前跑回归时用', body: '步骤…', criteria: 'pytest 全绿' },
+    { id: 'as_g2', kind: 'guide', ts: '2026-11-03T10:00:00Z', name: 'push-to-origin', description: '改完推远端时用', body: '步骤…', criteria: '远端同步' },
+  ]
+  const hit = renderTail({ activeGuides: guides, recentUserText: '发版前跑回归到底怎么跑' })
+  assert.ok(hit.includes('[技能] 2 条'), hit)
+  assert.ok(hit.includes('as_g1 `run-tests-first` ★「发版前跑回归时用」'), hit)
+  // 段头必须告诉模型正文怎么取，否则它只会看到一个名字
+  assert.ok(hit.includes('waystone_recall({query:"<name>"})'), hit)
   const miss = renderTail({ activeGuides: guides, recentUserText: '今天天气怎么样' })
-  assert.ok(!miss.includes('[指南索引]'))
+  assert.ok(miss.includes('[技能] 2 条'), '目录常驻：不命中也要能被发现：' + miss)
+  assert.ok(!miss.includes('★'), '不命中就不标星：' + miss)
+  // 无 name 的存量条回退 criteria 前 30 字，仍然可见可 recall
+  const legacy = renderTail({ activeGuides: [{ id: 'as_x', kind: 'guide', body: 'x', criteria: '旧条判据文本' }] })
+  assert.ok(legacy.includes('「旧条判据文本」'), legacy)
+  assert.equal(renderTail({ activeGuides: [] }), '', '空库不注入')
 })
 
 test('死路窗口按轮次跳 3 轮转：7 轮内每条都出现，相邻两轮不重叠', () => {

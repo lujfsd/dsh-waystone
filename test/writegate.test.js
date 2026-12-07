@@ -399,3 +399,70 @@ test('跨工作区撤回：A 撤掉的全局规则在 B 的注入面也消失（
   assert.ok(w2.warnings.some((x) => x.code === 'cross_scope_retract_mirrored'), JSON.stringify(w2.warnings))
   assert.ok(!ctx._sections[1].text({ agent: b }).includes(body), '失效必须镜像到全局库，否则别的工作区照常注入')
 })
+
+// ─────────────────────── 端到端：guide 技能化（v6） ───────────────────────
+
+test('端到端：guide 必须 name+description，新建缺节拒；同名缩短 >30% 拒、force 放行并 supersedes', async () => {
+  const home = tmpHome()
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-work-'))
+  const ctx = makeCtx(home)
+  apply(ctx, {})
+  const agent = { id: 's-guide-1', session: { id: 's-guide-1', header: { cwd: work } } }
+  const quote = '以后发版前都先跑回归'
+  say(ctx, agent, 2, quote)
+  const body = '## 适用\n本仓库\n## 步骤\n1) node --test test/*.test.js\n## 检查点\n全绿\n## 失败与处置\n看报错'
+  const base = {
+    kind: 'guide',
+    name: 'run-tests-first',
+    description: '发版前跑回归时用',
+    criteria: 'node --test 全过',
+    anchor: { type: 'turn' },
+    source: { author: 'user', quote },
+    strength: 'user_said',
+  }
+  const write = (rec) => toolOf(ctx, 'waystone_write').execute({ records: [rec] }, { agent })
+
+  assert.equal((await write({ ...base, name: '', body })).rejected[0].code, 'E_NAME')
+  assert.equal((await write({ ...base, description: '', body })).rejected[0].code, 'E_SCHEMA')
+  assert.equal((await write({ ...base, body: '只有一步' })).rejected[0].code, 'E_GUIDE_SECTIONS')
+
+  const ok = await write({ ...base, body })
+  assert.equal(ok.accepted.length, 1, JSON.stringify(ok.rejected))
+
+  // 同一个 name = 同一个技能：大幅缩短默认拒（挡「标题保留、步骤被换成错命令」）
+  const shrunk = await write({ ...base, body: '## 适用\nx\n## 步骤\n1) y\n## 检查点\nz\n## 失败与处置\nw' })
+  assert.equal(shrunk.rejected[0].code, 'E_GUIDE_SHRUNK', JSON.stringify(shrunk))
+
+  const forced = await write({ ...base, body: '## 适用\nx\n## 步骤\n1) y\n## 检查点\nz\n## 失败与处置\nw', force: true })
+  assert.equal(forced.accepted.length, 1, JSON.stringify(forced.rejected))
+  const all = jsonlText(home)
+  assert.ok(all.includes('"name":"run-tests-first"'), all.slice(-400))
+  assert.ok(all.includes('"supersedes"'), '同名新版必须 supersedes 旧条：' + all.slice(-400))
+})
+
+test('端到端：waystone_recall 用 name 精确命中，返回体带 name/description', async () => {
+  const home = tmpHome()
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-work-'))
+  const ctx = makeCtx(home)
+  apply(ctx, {})
+  const agent = { id: 's-guide-2', session: { id: 's-guide-2', header: { cwd: work } } }
+  const quote = '以后发版前都先跑回归'
+  say(ctx, agent, 2, quote)
+  const w = await toolOf(ctx, 'waystone_write').execute({
+    records: [{
+      kind: 'guide',
+      name: 'run-tests-first',
+      description: '发版前跑回归时用',
+      body: '## 适用\n本仓库\n## 步骤\n1) node --test\n## 检查点\n全绿\n## 失败与处置\n看报错',
+      criteria: 'node --test 全过',
+      anchor: { type: 'turn' },
+      source: { author: 'user', quote },
+      strength: 'user_said',
+    }],
+  }, { agent })
+  assert.equal(w.accepted.length, 1, JSON.stringify(w.rejected))
+
+  const r = await toolOf(ctx, 'waystone_recall').execute({ query: 'run-tests-first' }, { agent })
+  assert.equal(r.hits[0].name, 'run-tests-first')
+  assert.equal(r.hits[0].description, '发版前跑回归时用')
+})
