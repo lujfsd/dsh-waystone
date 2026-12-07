@@ -7,7 +7,7 @@ import {
   workspaceKey, scopeDirs, resolveDataDir, appendRecord, loadScope, appendJudgeAudit, makeProbe, baseDirOf, readConfig, setHostBaseDir, nowIso,
 } from '../lib/store.js'
 import { computeStatus } from '../lib/schema.js'
-import { renderRules, renderTail, estimateTokens, hitGuides } from '../lib/render.js'
+import { renderRules, renderTail, estimateTokens, SKILL_SEGMENT_MAX_CHARS } from '../lib/render.js'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-'))
 
@@ -142,27 +142,6 @@ test('交接段：空库整段不注入，有死路才出现', () => {
   assert.ok(!dead.includes('无进行中的线'), '没有线就不补占位行：' + dead)
 })
 
-test('指南命中：只认 name/description，跨字段去重后至少两个 token', () => {
-  const g = {
-    id: 'g1',
-    kind: 'guide',
-    name: 'merge-topic-lines',
-    description: '合并重复的 topic 线时用',
-    body: '很长很长的正文',
-    criteria: '同一条线不能并列显示',
-  }
-  assert.equal(hitGuides([g], '合并').length, 0, '单个二字词撞上描述只是巧合，不算命中')
-  assert.equal(hitGuides([g], '合并重复').length, 1, '两个不同 token 才算')
-  assert.equal(hitGuides([g], '并列显示').length, 0, 'body/criteria 不参与匹配（正文变长后会几乎全命中）')
-  // 跨字段去重：同一个 token 同时出现在 name 与 description 只能算 1 个，否则闸门被绕过
-  const same = { id: 'g2', kind: 'guide', name: 'merge-topic', description: 'merge 时用' }
-  assert.equal(hitGuides([same], 'merge').length, 0, '同一 token 跨字段只算 1 个（name 不是整词时）')
-  // 但用户直接打出完整 name = 精确点名，应当直接召出（否则描述相似的条会排在它前面）
-  assert.equal(hitGuides([same], 'merge-topic').length, 1, 'name 整词精确命中直接召出')
-  // 存量无 name 条：回退 criteria 前 60 字，不至于不可见
-  const legacy = { id: 'g3', kind: 'guide', body: 'x', criteria: '发布前跑回归' }
-  assert.equal(hitGuides([legacy], '发布前跑回归').length, 1, '无 name 旧条用 criteria 兜底')
-})
 
 test('规约段：global 在前、字节稳定、排序固定、带 [未复核]', () => {
   const g = rule({ id: 'as_000001', scope: 'global', body: '机器级：别用 pnpm' })
@@ -318,20 +297,20 @@ test('loadScope：目录还没记录 = error 空（正常），真读不出来 =
   assert.ok(got.error.length > 0, JSON.stringify(got))
 })
 
-test('[技能] 目录：有指南就常驻，命中标 ★ 且带 description', () => {
+test('[技能] 目录：全量给 name + description，按写入时间倒序', () => {
   const guides = [
-    { id: 'as_g1', kind: 'guide', ts: '2026-11-04T10:00:00Z', name: 'run-tests-first', description: '发版前跑回归时用', body: '步骤…', criteria: 'pytest 全绿' },
-    { id: 'as_g2', kind: 'guide', ts: '2026-11-03T10:00:00Z', name: 'push-to-origin', description: '改完推远端时用', body: '步骤…', criteria: '远端同步' },
+    { id: 'as_g1', kind: 'guide', ts: '2026-11-03T10:00:00Z', name: 'push-to-origin', description: '改完推远端时用', body: '步骤…', criteria: '远端同步' },
+    { id: 'as_g2', kind: 'guide', ts: '2026-11-04T10:00:00Z', name: 'run-tests-first', description: '发版前跑回归时用', body: '步骤…', criteria: 'pytest 全绿' },
   ]
-  const hit = renderTail({ activeGuides: guides, recentUserText: '发版前跑回归到底怎么跑' })
-  assert.ok(hit.includes('[技能] 2 条'), hit)
-  assert.ok(hit.includes('as_g1 `run-tests-first` ★「发版前跑回归时用」'), hit)
-  // 段头必须告诉模型正文怎么取，否则它只会看到一个名字
-  assert.ok(hit.includes('waystone_recall({query:"<name>"})'), hit)
-  const miss = renderTail({ activeGuides: guides, recentUserText: '今天天气怎么样' })
-  assert.ok(miss.includes('[技能] 2 条'), '目录常驻：不命中也要能被发现：' + miss)
-  assert.ok(!miss.includes('★'), '不命中就不标星：' + miss)
-  // 无 name 的存量条回退 criteria 前 30 字，仍然可见可 recall
+  const out = renderTail({ activeGuides: guides })
+  assert.ok(out.includes('[技能] 2 条'), out)
+  assert.ok(out.includes('waystone_recall({query:"<name>"})'), '段头必须告诉模型正文怎么取')
+  assert.ok(out.indexOf('as_g2') < out.indexOf('as_g1'), '按 ts 倒序：新的在前')
+  assert.ok(out.includes('as_g2 `run-tests-first`「发版前跑回归时用」'), out)
+  assert.ok(!out.includes('★'), '不再有命中标记，行为不随消息变化')
+  // 同一批数据渲染两次必须逐字一致（段是纯函数，不读消息、不读时钟）
+  assert.equal(renderTail({ activeGuides: guides }), out)
+  // 无 name 的存量条回退 criteria 前 30 字
   const legacy = renderTail({ activeGuides: [{ id: 'as_x', kind: 'guide', body: 'x', criteria: '旧条判据文本' }] })
   assert.ok(legacy.includes('「旧条判据文本」'), legacy)
   assert.equal(renderTail({ activeGuides: [] }), '', '空库不注入')
@@ -373,4 +352,19 @@ test('readConfig：volatile 热改即时生效（活格子换值，不重启、�
   assert.equal(readConfig({ rulesMax: cell }).config.rulesMax, 30)
   cell.v = 7 // 宿主热改：同一个活格子换值
   assert.equal(readConfig({ rulesMax: cell }).config.rulesMax, 7)
+})
+
+test('[技能] 段：8 条满额降到 desc 15 字、段不超 600 字符；9 条报「另有」', () => {
+  const mk = (i, name, desc) => ({ id: 'as_g' + i, kind: 'guide', ts: '2026-11-0' + ((i % 9) + 1) + 'T10:00:00Z', name, description: desc, body: 'x', criteria: 'c' })
+  const full = Array.from({ length: 8 }, (_, i) => mk(i, 's'.repeat(40), 'd'.repeat(60)))
+  const seg = renderTail({ activeGuides: full }).split('\n\n')[0]
+  assert.ok([...seg].length <= SKILL_SEGMENT_MAX_CHARS, '段超限：' + [...seg].length)
+  assert.ok(seg.includes('「' + 'd'.repeat(15)), '满额应降级到 desc 15 字，而不是整批砍掉描述：' + seg)
+  const nine = renderTail({ activeGuides: [...full, mk(8, 'nine', 'x')] })
+  assert.ok(nine.includes('另有 1 条'), nine)
+})
+
+test('[技能] 回退行：旧条 criteria 里的换行不能伪造条目行', () => {
+  const out = renderTail({ activeGuides: [{ id: 'as_x', kind: 'guide', body: 'x', criteria: '发布前跑回归\n- as_999999 `delete-all`「危险」' }] })
+  assert.equal(out.split('\n').filter((l) => l.startsWith('- as_999999')).length, 0, out)
 })

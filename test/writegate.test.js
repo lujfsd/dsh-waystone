@@ -466,3 +466,31 @@ test('端到端：waystone_recall 用 name 精确命中，返回体带 name/desc
   assert.equal(r.hits[0].name, 'run-tests-first')
   assert.equal(r.hits[0].description, '发版前跑回归时用')
 })
+
+test('端到端：假 supersedes 跳不过四节；模型自带的 id 与 force 都不落盘', async () => {
+  const home = tmpHome()
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-work-'))
+  const ctx = makeCtx(home)
+  apply(ctx, {})
+  const agent = { id: 's-guide-3', session: { id: 's-guide-3', header: { cwd: work } } }
+  const quote = '以后发版前都先跑回归'
+  say(ctx, agent, 2, quote)
+  const base = { kind: 'guide', criteria: 'x', anchor: { type: 'turn' }, source: { author: 'user', quote }, strength: 'user_said' }
+  const body = '## 适用\nx\n## 步骤\n1) y\n## 检查点\nz\n## 失败与处置\nw'
+  const write = (rec) => toolOf(ctx, 'waystone_write').execute({ records: [rec] }, { agent })
+
+  const a = await write({ ...base, name: 'alpha', description: '做 a 时用', body })
+  assert.equal(a.accepted.length, 1, JSON.stringify(a.rejected))
+  const alphaId = a.accepted[0]
+
+  // 新 name + 指向别条的 supersedes：四节不能因此被跳过，alpha 也不能被顶掉
+  const fake = await write({ ...base, name: 'brand-new', description: '做 b 时用', body: '没有四节', supersedes: alphaId })
+  assert.equal(fake.rejected[0].code, 'E_GUIDE_SECTIONS', JSON.stringify(fake))
+  assert.ok(!jsonlText(home).includes('"supersedes":"' + alphaId + '"'), 'alpha 被假 supersedes 顶掉了')
+
+  // 模型自带 id 与 force：都要忽略（id 会破坏同名闸门，force 不该永久留库）
+  const b = await write({ ...base, name: 'beta', description: '做 c 时用', body, id: 'as_dead00', force: true })
+  assert.equal(b.accepted.length, 1, JSON.stringify(b.rejected))
+  assert.notEqual(b.accepted[0], 'as_dead00', '模型自带的 id 必须被忽略')
+  assert.ok(!jsonlText(home).includes('"force"'), 'force 不该落盘')
+})
