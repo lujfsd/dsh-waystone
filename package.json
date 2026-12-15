@@ -1,7 +1,7 @@
 {
   "name": "dsh-waystone",
   "version": "0.1.6",
-  "description": "waystone（路标）· DSH 工作记忆插件：只记上下文一丢就找不回来的东西（交接状态 / 用户规约 / 死路 / 指南），append-only JSONL，global+workspace 两级作用域。",
+  "description": "waystone（路标）· DSH 本地长期记忆（工作记忆）插件：上下文压缩或换会话后，自动把交接状态、硬规约、死路、可复用指南（宿主技能）与项目档案重新注入每轮提示；跨会话记住做到哪，本地 append-only JSONL，带查看页与三个读写/审计工具。",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/lujfsd/dsh-waystone.git"
@@ -29,9 +29,18 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "dsh-waystone",
+    "waystone",
     "memory",
+    "long-term-memory",
+    "working-memory",
+    "agent-memory",
+    "session-memory",
     "context",
-    "waystone"
+    "context-compression",
+    "compaction",
+    "handoff",
+    "skills"
   ],
   "license": "MIT",
   "engines": {
@@ -84,7 +93,7 @@
     "dshhub": {
       "schemaVersion": 1,
       "displayName": "路标 · waystone",
-      "summary": "把「上下文一丢就找不回来」的东西记在盘上：交接状态、用户硬规约、死路、可复用指南。跨窗口与压缩后自动注入，append-only JSONL，全局+工作区两级，只在本地。",
+      "summary": "本地长期记忆（工作记忆）：上下文压缩、换窗口或重启后，自动注入交接状态、硬规约、死路、可复用指南（宿主技能）与项目档案；全局与工作区两级作用域，append-only JSONL，只在本地，带查看页与三个读写/审计工具。",
       "categories": [
         "记忆",
         "上下文",
