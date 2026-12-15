@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { apply, inject, judgeSignal } from '../lib/index.js'
-import { topicIdOf } from '../lib/schema.js'
+import { topicIdOf, computeStatus } from '../lib/schema.js'
 import { workspaceKey } from '../lib/store.js'
 import { CONTRACT, CONTRACT_VERSION } from '../lib/contract.js'
 
@@ -574,6 +574,157 @@ test('判官有界并发 ≤6，且卸载 abort 在飞调用（LEV-7）', async 
   // session/disposed 两种载荷形态都不得抛
   assert.doesNotThrow(() => ctx.fire('session/disposed', { id: 's-j0' }))
   assert.doesNotThrow(() => ctx.fire('session/disposed', { session: { id: 's-j1' } }))
+})
+
+test('判官不能闭环已有线；手工仍可闭环与重开', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-home-'))
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-work-'))
+  let tp = ''
+  const ctx = makeCtx(home, {
+    llm: {
+      stream() {
+        const payload = JSON.stringify({ records: [{ kind: 'state', topic_id: tp, body: '模型想收尾', next: '', anchor: { type: 'turn' } }], why: '测试' })
+        return (async function* () {
+          yield { type: 'text-delta', text: payload }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      },
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+  })
+  apply(ctx, {})
+  const agent = { id: 's-judge-close', session: { id: 's-judge-close', header: { cwd: work } } }
+  const exec = { agent }
+  const write = toolOf(ctx, 'waystone_write')
+  const opened = await write.execute({ records: [{ kind: 'state', body: '正在进行', next: '跑测试', new_topic: '判官闭环测试', anchor: { type: 'turn' } }] }, exec)
+  tp = Object.keys(opened.topics)[0]
+  assert.ok(tp)
+  ctx.fire('tools/result', { agent, name: 'write' }, { isError: false })
+  ctx.fire('agent/turn-stopping', { agent, turn: 2 })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  const readStates = () => {
+    const root = path.join(home, 'waystone', 'data')
+    const out = []
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const f = path.join(d, e.name)
+        if (e.isDirectory()) walk(f)
+        else if (e.name.endsWith('.jsonl') && f.includes('assertions')) {
+          for (const line of fs.readFileSync(f, 'utf8').split(/\r?\n/).filter(Boolean)) {
+            try { const r = JSON.parse(line); if (r.kind === 'state' && r.topic_id === tp) out.push(r) } catch {}
+          }
+        }
+      }
+    }
+    walk(root)
+    return out
+  }
+  let states = readStates()
+  let status = computeStatus(states)
+  assert.equal(states.length, 1, '判官的 next 空串不得落盘')
+  assert.equal(status.get(states[0].id), 'active')
+  const manual = await write.execute({ records: [{ kind: 'state', topic_id: tp, body: '手工确认完成', next: '', anchor: { type: 'turn' } }] }, exec)
+  assert.equal(manual.accepted.length, 1, JSON.stringify(manual.rejected))
+  const reopen = await write.execute({ records: [{ kind: 'state', topic_id: tp, body: '用户要求继续', next: '补一项', anchor: { type: 'turn' } }] }, exec)
+  assert.equal(reopen.accepted.length, 1, JSON.stringify(reopen.rejected))
+  states = readStates()
+  status = computeStatus(states)
+  assert.equal(status.get(states.at(-1).id), 'active')
+})
+
+test('判官在飞期间线被手工闭环，回来的旧进展 state 被丢弃', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-home-'))
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-work-'))
+  let tp = ''
+  let release
+  let started = false
+  const gate = new Promise((resolve) => { release = resolve })
+  const ctx = makeCtx(home, {
+    llm: {
+      stream() {
+        started = true
+        return (async function* () {
+          await gate
+          const payload = JSON.stringify({ records: [{ kind: 'state', topic_id: tp, body: '过期进展覆盖', next: '旧观察的下一步', anchor: { type: 'turn' } }], why: '测试' })
+          yield { type: 'text-delta', text: payload }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      },
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+  })
+  apply(ctx, {})
+  const agent = { id: 's-judge-stale', session: { id: 's-judge-stale', header: { cwd: work } } }
+  const exec = { agent }
+  const write = toolOf(ctx, 'waystone_write')
+  const opened = await write.execute({ records: [{ kind: 'state', body: '正在进行', next: '跑测试', new_topic: '判官旧观察', anchor: { type: 'turn' } }] }, exec)
+  tp = Object.keys(opened.topics)[0]
+  ctx.fire('tools/result', { agent, name: 'write' }, { isError: false })
+  ctx.fire('agent/turn-stopping', { agent, turn: 3 })
+  for (let i = 0; i < 50 && !started; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(started, true)
+  const firstId = opened.accepted[0]
+  const closed = await write.execute({ records: [{ kind: 'state', topic_id: tp, body: '主代理核对后收尾', next: '', anchor: { type: 'turn' } }] }, exec)
+  assert.equal(closed.accepted.length, 1, JSON.stringify(closed.rejected))
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const all = []
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name)
+      if (e.isDirectory()) walk(f)
+      else if (e.name.endsWith('.jsonl') && f.includes('assertions')) {
+        for (const line of fs.readFileSync(f, 'utf8').split(/\r?\n/).filter(Boolean)) {
+          try { const r = JSON.parse(line); if (r.kind === 'state' && r.topic_id === tp) all.push(r) } catch {}
+        }
+      }
+    }
+  }
+  walk(path.join(home, 'waystone', 'data'))
+  const sorted = all.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+  assert.equal(sorted.length, 2, '旧判官不应追加第三条 state')
+  assert.equal(sorted[0].id, firstId)
+  assert.equal(sorted[1].next, '')
+  assert.equal(computeStatus(all).get(sorted[1].id), 'closed')
+})
+
+test('非 state 记录的 retracts 指向 state 时该边被丢弃', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-home-'))
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-work-'))
+  const ctx = makeCtx(home)
+  apply(ctx, {})
+  const agent = { id: 's-edge-guard', session: { id: 's-edge-guard', header: { cwd: work } } }
+  const exec = { agent }
+  const write = toolOf(ctx, 'waystone_write')
+  const opened = await write.execute({ records: [{ kind: 'state', body: '正在做', next: '验证', new_topic: '边护栏', anchor: { type: 'turn' } }] }, exec)
+  const stateId = opened.accepted[0]
+  const res = await write.execute({ records: [{ kind: 'conclusion', body: '一条普通结论', source: { author: 'tool', quote: '测试输出' }, anchor: { type: 'turn' }, retracts: stateId }] }, exec)
+  assert.equal(res.accepted.length, 1, JSON.stringify(res.rejected))
+  assert.ok(res.warnings.some((w) => w.code === 'state_edge_dropped'))
+  const root = path.join(home, 'waystone', 'data')
+  let stateSeen = null
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name)
+      if (e.isDirectory()) walk(f)
+      else if (e.name.endsWith('.jsonl') && f.includes('assertions')) {
+        for (const line of fs.readFileSync(f, 'utf8').split(/\r?\n/).filter(Boolean)) {
+          try { const r = JSON.parse(line); if (r.id === stateId) stateSeen = r } catch {}
+        }
+      }
+    }
+  }
+  walk(root)
+  const all = []
+  const walk2 = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name)
+      if (e.isDirectory()) walk2(f)
+      else if (e.name.endsWith('.jsonl') && f.includes('assertions')) for (const line of fs.readFileSync(f, 'utf8').split(/\r?\n/).filter(Boolean)) { try { all.push(JSON.parse(line)) } catch {} }
+    }
+  }
+  walk2(root)
+  assert.equal(computeStatus(all).get(stateSeen.id), 'active')
 })
 
 // 回归（本次修复的核心）：判官必须同时看到「人话」和「助手干了什么」。
