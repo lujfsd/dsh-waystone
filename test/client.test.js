@@ -416,3 +416,69 @@ test('行配置：5 个旋钮都渲染、默认值来自 fallback、文案全中
   assert.ok(summary.includes('整理阈值 60 条'), summary)
   assert.ok(summary.includes('宿主数据目录下的 waystone/data'), summary)
 })
+
+test('调试 → 插件信息：页签位置、版本来源、仓库与两个外部入口', async () => {
+  const mod = await loadClient()
+  stateOverride.panel = 'plugin'
+  stateOverride.value = {
+    pluginVersion: '9.8.7',
+    workspaceKey: 'ws-1',
+    dataDir: 'C:/data',
+    workspaces: [{ key: 'ws-1' }],
+    config: {},
+    rules: { max: 30 },
+    sessions: 1,
+    rulesText: '',
+    tailText: '',
+    groups: { state: [], stateAll: [] },
+  }
+  try {
+    const tree = renderDeep(mod.WaystonePage({ sessionId: 's-1' }))
+    const flat = JSON.stringify(tree)
+    const tabs = []
+    const anchors = []
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return
+      if (Array.isArray(n)) return n.forEach(walk)
+      if (n.type === 'a') anchors.push(n)
+      if (n.props && n.props.role === 'tab') tabs.push(n)
+      ;(n.children || []).forEach(walk)
+    }
+    walk(tree)
+
+    const ids = tabs.map((t) => t.props.id)
+    assert.ok(ids.includes('waystone-tab-diag'), '缺少诊断页签')
+    assert.ok(ids.indexOf('waystone-tab-diag') < ids.indexOf('waystone-tab-plugin'), '插件信息页签应在调试分组末尾')
+    assert.equal(tabs.find((t) => t.props.id === 'waystone-tab-plugin').props['aria-selected'], 'true')
+    assert.ok(flat.includes('路标 · waystone'), '缺插件名')
+    assert.ok(flat.includes('v9.8.7'), '版本应取后端透传的 pluginVersion')
+    assert.ok(flat.includes('lujfsd/dsh-waystone'), '缺仓库名')
+    assert.ok(flat.includes('在 GitHub 上 Star') && flat.includes('提交 Issue') && flat.includes('打开仓库'))
+
+    const links = anchors.map((a) => a.props)
+    const repo = 'https://github.com/lujfsd/dsh-waystone'
+    assert.equal(links.filter((p) => p.href === repo).length, 2, 'Star 按钮与仓库行都应打开仓库')
+    assert.equal(links.filter((p) => p.href === mod.issueUrl('9.8.7')).length, 1, 'Issue 链接没带当前版本')
+    for (const p of links) {
+      assert.equal(p.target, '_blank')
+      assert.ok(String(p.rel).includes('noopener') && String(p.rel).includes('noreferrer'))
+    }
+  } finally {
+    stateOverride.panel = null
+    stateOverride.value = null
+  }
+})
+
+test('Issue 链接：正文预填问题模板与当前插件版本', async () => {
+  const mod = await loadClient()
+  const url = new URL(mod.issueUrl('0.1.6'))
+  assert.equal(url.origin, 'https://github.com')
+  assert.equal(url.pathname, '/lujfsd/dsh-waystone/issues/new')
+  const body = url.searchParams.get('body')
+  assert.ok(body.includes('## 问题描述'), '缺问题描述模板')
+  assert.ok(body.includes('## 环境信息'), '缺环境信息模板')
+  assert.ok(body.includes('- dsh-waystone 版本：v0.1.6'), '正文没带版本：' + body)
+  assert.equal(mod.issueUrl('v0.1.6'), url.href, '已有 v 前缀不应重复')
+  assert.equal(mod.versionLabel('2.0.0'), 'v2.0.0')
+  assert.ok(new URL(mod.issueUrl('')).searchParams.get('body').includes('版本：未知'), '缺失版本时不能带 undefined')
+})

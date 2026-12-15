@@ -8,6 +8,8 @@ import { topicIdOf } from '../lib/schema.js'
 import { workspaceKey } from '../lib/store.js'
 import { CONTRACT, CONTRACT_VERSION } from '../lib/contract.js'
 
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+
 /** 最小 Cordis 上下文替身：只实现本插件用到的表面，验证"能加载 + 工具可调用"。 */
 function makeCtx(baseDir, services = {}) {
   const sections = []
@@ -472,6 +474,7 @@ test('只读查看页：/api/waystone/state 给出规约/交接/分组，且一�
   assert.equal(res.status, 200)
 
   const data = JSON.parse(res.body)
+  assert.equal(data.pluginVersion, PACKAGE_VERSION, '查看页版本应与 package.json 一致')
   assert.equal(data.rules.workspace, 1)
   // 配置面：都要透到查看页（少透一个，页面就显示 undefined，配置也改不动）
   assert.equal(data.config.rulesMax, 30)
@@ -496,6 +499,24 @@ test('只读查看页：/api/waystone/state 给出规约/交接/分组，且一�
     'utf8',
   )
   assert.equal(shardAfter, shardBefore)
+})
+
+test('只读查看页：空库也透传插件版本（插件信息不依赖工作区）', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-home-'))
+  const ctx = makeCtx(home)
+  apply(ctx, {})
+  const route = ctx._routes.find((r) => r.path === '/api/waystone/state')
+  const res = {
+    status: 0,
+    body: '',
+    writeHead(status) { this.status = status },
+    end(body) { this.body = body },
+  }
+  await route.handler({ url: '/api/waystone/state' }, res)
+  assert.equal(res.status, 200)
+  const data = JSON.parse(res.body)
+  assert.equal(data.empty, true)
+  assert.equal(data.pluginVersion, PACKAGE_VERSION)
 })
 
 test('空目录冷启动不崩：无 config、无数据也能渲染', () => {
