@@ -849,6 +849,26 @@ test('契约口径：一次性改法不写 rule；工具参数声明 suspect', (
   assert.ok(props.strength.description.includes('measured>user_said'), props.strength.description)
 })
 
+test('工具契约与后端对齐：anchor 进 required、retracts 允许数组、topic 描述指向括号', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'waystone-home-'))
+  const ctx = makeCtx(home)
+  apply(ctx, {})
+  const write = toolOf(ctx, 'waystone_write')
+  const records = write.parameters.properties.records
+  assert.equal(records.minItems, 1, '空 records 后端必拒（E_SCHEMA records 为空），schema 要声明 minItems')
+  assert.deepEqual(records.items.required, ['kind', 'body', 'anchor'])
+  const props = records.items.properties
+  assert.ok(props.anchor.description.includes('所有 kind 必填'), props.anchor.description)
+  assert.ok(props.anchor.description.includes('state/rule 只收 turn'), props.anchor.description)
+  assert.ok(props.next.description.includes('必填'), props.next.description)
+  assert.ok(props.source.description.includes('必填'), props.source.description)
+  assert.ok(props.description.description.includes('必填'), props.description.description)
+  assert.ok(CONTRACT.includes('每条记录必填 kind、body、anchor'), '契约也要写清 anchor 必填')
+  assert.ok(Array.isArray(props.retracts.type) && props.retracts.type.includes('array'), 'retracts 描述允许数组，schema 不能只写 string')
+  const recall = toolOf(ctx, 'waystone_recall')
+  assert.ok(recall.parameters.properties.topic.description.includes('括号里'), '交接行里 tp_ 在括号里，不在行首')
+})
+
 test('判官信号：超时到点 abort，卸载 abort 也能穿透（LEV-7）', async () => {
   const timed = judgeSignal(undefined, 10)
   assert.equal(timed.aborted, false)

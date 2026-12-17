@@ -143,6 +143,13 @@ test('判官 system 与契约同口径：一次性改法不写 rule；弱判据�
   assert.ok(system.includes('criteria_weak'))
 })
 
+test('判官 system 写着 anchor 必填与按 kind 限型，和工具/后端同口径', () => {
+  const { system } = buildJudgeInput({})
+  assert.ok(system.includes('每条记录必填 anchor'))
+  assert.ok(system.includes('state/rule 只收 turn'))
+  assert.ok(system.includes('rule/guide/conclusion/deadend 必填 quote'))
+})
+
 // 回归：原话是疑问句/评价句/单次纠正时不得升格成 rule —— 三处「教模型怎么用」的定义必须同口径，
 // 只改一处就会出现"判官照写、工具描述照收、契约却不认"的分裂（存量 4 条就是这样混进规约段的）。
 test('rule 判据含「原话须是命令句」，契约 / 工具描述 / 判官三处同步', () => {

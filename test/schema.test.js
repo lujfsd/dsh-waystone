@@ -38,6 +38,14 @@ test('E_SCHEMA：缺 id / kind 未知 / scope 非法', () => {
   assert.equal(code(base({ scope: 'everywhere' })), 'E_SCHEMA')
 })
 
+test('E_SCHEMA：缺 anchor 对所有 kind 都拒（与工具 schema 的 required 一致）', () => {
+  for (const kind of ['state', 'rule', 'conclusion', 'guide', 'fact', 'deadend']) {
+    const v = validateRecord(base({ kind, anchor: undefined }), { userMessages, probe })
+    assert.equal(v.code, 'E_SCHEMA', kind + ' 缺 anchor 必须 E_SCHEMA')
+    assert.equal(v.message, 'anchor 必填')
+  }
+})
+
 test('E_BODY：超长或换行', () => {
   assert.equal(code(base({ body: 'x'.repeat(BODY_MAX_CHARS + 1) })), 'E_BODY')
   assert.equal(code(base({ body: 'x'.repeat(BODY_MAX_CHARS) })), 'OK', '上限是 ' + BODY_MAX_CHARS + ' 字，正好合法')
