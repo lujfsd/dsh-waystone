@@ -75,8 +75,10 @@ test('跨进程：同步临界区被串行执行，子进程崩溃后锁可接�
 
   const log2 = path.join(home, 'order2.log')
   const crash = spawn(process.execPath, [worker, home, 'w', log2, 'crash'], { stdio: ['ignore', 'ignore', 'inherit'] })
+  const crashExit = new Promise((resolve) => crash.once('exit', resolve))
   await waitFile(log2, /child-enter/)
-  await new Promise((resolve) => { crash.once('exit', resolve); if (crash.exitCode !== null) resolve() })
+  // 先在 spawn 后挂 exit：Linux 上 SIGKILL 走 signalCode（exitCode 仍是 null），退出可能早于 waitFile 返回。
+  await crashExit
   await new Promise((resolve) => setTimeout(resolve, 2200))
   const recovered = await withStateLock({ dataDir: home, workspaceKey: 'w' }, () => 'recovered', { waitMs: 1000, staleMs: 2000, updateMs: 50 })
   assert.equal(recovered, 'recovered')
