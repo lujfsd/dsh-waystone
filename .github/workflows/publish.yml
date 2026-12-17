@@ -16,6 +16,7 @@ jobs:
         with:
           node-version: 24                          # engines 要求 >=24 或 ^22.19
           registry-url: https://registry.npmjs.org  # 生成带 ${NODE_AUTH_TOKEN} 的 .npmrc
+      - run: npm install --no-audit --no-fund        # 安装运行时依赖，prepublishOnly 的单测要用
       - run: npm publish                            # prepublishOnly 自动先跑 npm test
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }} # granular token，勾了 Bypass 2FA
