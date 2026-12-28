@@ -1,6 +1,6 @@
 {
   "name": "dsh-waystone",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "waystone（路标）· DSH 本地长期记忆（工作记忆）插件：上下文压缩或换会话后，自动把交接状态、硬规约、死路、可复用指南（宿主技能）与项目档案重新注入每轮提示；跨会话记住做到哪，本地 append-only JSONL，带查看页与三个读写/审计工具。",
   "repository": {
     "type": "git",
@@ -45,7 +45,7 @@
   "license": "MIT",
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.2-0 <0.4.0-0"
+    "dsh": ">=0.2.2-0 <0.5.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.4 <5.0.0",
@@ -104,7 +104,7 @@
         "web"
       ],
       "compatibility": {
-        "dsh": ">=0.2.2-0 <0.4.0-0",
+        "dsh": ">=0.2.2-0 <0.5.0-0",
         "node": "^22.19.0 || >=24.0.0"
       }
     },
